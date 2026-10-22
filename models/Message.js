@@ -59,6 +59,8 @@ messageSchema.index({ kind: 1, createdAt: -1 });
 // The overview's emails sent per hour.
 messageSchema.index({ newsletterId: 1, sentAt: 1 });
 messageSchema.index({ campaignId: 1, status: 1 });
+// Campaign recipient pages and exports advance by message ID without sorting the entire send.
+messageSchema.index({ accountId: 1, campaignId: 1, kind: 1, _id: -1 });
 // Emails still waiting to go out, which the plan check counts before a new send.
 messageSchema.index({ accountId: 1, campaignId: 1 }, { partialFilterExpression: { status: "queued" } });
 // The account-level check on the last days of sends (lib/account-health.js).

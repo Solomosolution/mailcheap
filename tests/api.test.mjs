@@ -675,3 +675,56 @@ describe("newsletters and images", () => {
 		assert.equal(await m.Upload.countDocuments({ accountId: user.accountId }), 0);
 	});
 });
+
+describe("campaign recipient details", () => {
+	test("scopes actual messages, filters literal email and tracking events, and paginates without duplicates", async () => {
+		const user = await customer("recipient-report@example.com");
+		const other = await customer("recipient-other@example.com");
+		const id = await draft(user);
+		const otherId = await draft(other);
+		const { Types } = await import("mongoose");
+		const createMessage = (fields) => m.Message.create({ contactId: new Types.ObjectId(), ...fields });
+		const base = { accountId: user.accountId, newsletterId: user.newsletterId, campaignId: id, kind: "campaign" };
+		const at = new Date("2026-10-22T00:00:00Z");
+		const first = await createMessage({ ...base, email: "a+b@example.com", status: "delivered", sentAt: at, deliveredAt: at, openedAt: at, clickedAt: at, clickedLinks: ["article" ] });
+		await createMessage({ ...base, email: "plain@example.com", status: "bounced", sentAt: at, bouncedAt: at });
+		await createMessage({ ...base, email: "queued@example.com", status: "queued" });
+		await createMessage({ ...base, kind: "test", email: "test@example.com", status: "sent", sentAt: at });
+		await createMessage({ ...base, kind: "last-chance", email: "cleanup@example.com", status: "sent", sentAt: at });
+		await createMessage({ ...base, accountId: other.accountId, newsletterId: other.newsletterId, campaignId: otherId, email: "private@example.com", status: "sent", sentAt: at });
+		const CampaignLink = (await import("../models/CampaignLink.js")).default;
+		await CampaignLink.create({ accountId: user.accountId, campaignId: id, key: "article", url: "https://example.com/article" });
+		assertError(await api(null, "GET", `/campaigns/${id}/recipients`), 401, "unauthorized");
+		assertError(await api(user.signupsKey, "GET", `/campaigns/${id}/recipients`), 403, "forbidden");
+		assertError(await api(other.key, "GET", `/campaigns/${id}/recipients`), 404, "not_found");
+		const all = await api(user.key, "GET", `/campaigns/${id}/recipients`);
+		assert.equal(all.status, 200);
+		assert.equal(all.body.recipients.length, 3);
+		assert.ok(all.body.recipients.every((r) => !["test@example.com", "cleanup@example.com", "private@example.com"].includes(r.email)));
+		const opened = (await api(user.key, "GET", `/campaigns/${id}/recipients?status=opened`)).body;
+		assert.equal(opened.recipients.length, 1);
+		assert.equal(opened.recipients[0].id, String(first._id));
+		assert.equal(opened.recipients[0].openedAt, at.toISOString());
+		assert.deepEqual(opened.recipients[0].clickedLinks, ["https://example.com/article"]);
+		for (const [status, count] of [["sent", 2], ["unopened", 1], ["clicked", 1], ["bounced", 1], ["queued", 1], ["failed", 0]]) {
+			assert.equal((await api(user.key, "GET", `/campaigns/${id}/recipients?status=${status}`)).body.recipients.length, count, status);
+		}
+		assert.equal((await api(user.key, "GET", `/campaigns/${id}/recipients?query=${encodeURIComponent("a+b@")}`)).body.recipients.length, 1);
+		assert.equal((await api(user.key, "GET", `/campaigns/${id}/recipients?query=${encodeURIComponent(".*")}`)).body.recipients.length, 0);
+		assert.equal((await api(user.key, "GET", `/campaigns/${id}/recipients?query=${encodeURIComponent("[")}`)).body.recipients.length, 0);
+		const seen = [];
+		let cursor;
+		do {
+			const result = await api(user.key, "GET", `/campaigns/${id}/recipients?limit=1${cursor ? `&cursor=${cursor}` : ""}`);
+			seen.push(...result.body.recipients.map((r) => r.id));
+			cursor = result.body.nextCursor;
+		} while (cursor);
+		assert.equal(seen.length, 3);
+		assert.equal(new Set(seen).size, 3);
+		for (const query of ["limit=1001", "limit=0", "status=unknown", "cursor=oops", "query=" + "a".repeat(255)]) {
+			assertError(await api(user.key, "GET", `/campaigns/${id}/recipients?${query}`), 400, "validation_failed");
+		}
+		await api(user.key, "DELETE", `/campaigns/${id}`);
+		assertError(await api(user.key, "GET", `/campaigns/${id}/recipients`), 404, "not_found");
+	});
+});

@@ -157,6 +157,11 @@ export default function SendingPage() {
 				whatever its tracking parameters, like utm_source, and link scanners and the unsubscribe link don&apos;t count. An issue
 				sent before clicks were counted per link only has the clicks since then. The API and AI assistants get the same numbers,
 				the comparison and the hours included, in the campaign&apos;s report.
+				The API and AI assistants can also list a campaign&apos;s actual recipients with list_campaign_recipients
+				(GET /api/v1/campaigns/{"{id}"}/recipients): filter by email or status and page through delivery, first open
+				and click times, and clicked links. Test and list cleanup emails are excluded. Pages read live data;
+				no open record does not mean an email was unread.
+
 			</p>
 			<p>
 				A web-only issue&apos;s page shows its views on the website instead, once per reader a day, and when it went live. Web-only
