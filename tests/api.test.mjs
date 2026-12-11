@@ -700,6 +700,8 @@ describe("campaign recipient details", () => {
 		const all = await api(user.key, "GET", `/campaigns/${id}/recipients`);
 		assert.equal(all.status, 200);
 		assert.equal(all.body.recipients.length, 3);
+		assert.equal(all.body.total, 3);
+		assert.ok(all.body.recipients.every((r) => r.unsubscribedAt === null));
 		assert.ok(all.body.recipients.every((r) => !["test@example.com", "cleanup@example.com", "private@example.com"].includes(r.email)));
 		const opened = (await api(user.key, "GET", `/campaigns/${id}/recipients?status=opened`)).body;
 		assert.equal(opened.recipients.length, 1);
@@ -726,5 +728,40 @@ describe("campaign recipient details", () => {
 		}
 		await api(user.key, "DELETE", `/campaigns/${id}`);
 		assertError(await api(user.key, "GET", `/campaigns/${id}/recipients`), 404, "not_found");
+	});
+
+	test("unsubscribed lists only the contact credited to this issue, with a total", async () => {
+		const user = await customer("recipient-unsub@example.com");
+		const id = await draft(user);
+		const newerId = await draft(user, { subject: "Newer" });
+		const sentAt = new Date("2026-11-01T00:00:00Z");
+		const leftAt = new Date("2026-11-01T03:00:00Z");
+		const newerAt = new Date("2026-11-02T00:00:00Z");
+		const newerLeftAt = new Date("2026-11-02T03:00:00Z");
+		await m.Campaign.updateOne({ accountId: user.accountId, _id: id }, { $set: { startedAt: sentAt, status: "sent" } });
+		await m.Campaign.updateOne({ accountId: user.accountId, _id: newerId }, { $set: { startedAt: newerAt, status: "sent" } });
+		const left = await m.Contact.create({
+			accountId: user.accountId, newsletterId: user.newsletterId, email: "left@example.com", status: "unsubscribed",
+			unsubscribedAt: leftAt, statusChanges: [{ from: "active", to: "unsubscribed", at: leftAt, via: "link" }],
+		});
+		const movedOn = await m.Contact.create({
+			accountId: user.accountId, newsletterId: user.newsletterId, email: "later@example.com", status: "unsubscribed",
+			unsubscribedAt: newerLeftAt, statusChanges: [{ from: "active", to: "unsubscribed", at: newerLeftAt, via: "mail-app" }],
+		});
+		const byHand = await m.Contact.create({
+			accountId: user.accountId, newsletterId: user.newsletterId, email: "hand@example.com", status: "unsubscribed",
+			unsubscribedAt: leftAt, statusChanges: [{ from: "active", to: "unsubscribed", at: leftAt, via: "dashboard" }],
+		});
+		const base = { accountId: user.accountId, newsletterId: user.newsletterId, kind: "campaign", status: "delivered", sentAt, deliveredAt: sentAt };
+		await m.Message.create({ ...base, campaignId: id, contactId: left._id, email: left.email });
+		await m.Message.create({ ...base, campaignId: id, contactId: movedOn._id, email: movedOn.email });
+		await m.Message.create({ ...base, campaignId: newerId, contactId: movedOn._id, email: movedOn.email, sentAt: newerAt, deliveredAt: newerAt });
+		await m.Message.create({ ...base, campaignId: id, contactId: byHand._id, email: byHand.email });
+		const page = await api(user.key, "GET", `/campaigns/${id}/recipients?status=unsubscribed`);
+		assert.equal(page.status, 200);
+		assert.deepEqual(page.body.recipients.map((r) => r.email), ["left@example.com"]);
+		assert.equal(page.body.recipients[0].unsubscribedAt, leftAt.toISOString());
+		assert.equal(page.body.total, 1);
+		assert.equal(page.body.nextCursor, null);
 	});
 });
